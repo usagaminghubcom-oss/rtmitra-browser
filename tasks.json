@@ -1,0 +1,8 @@
+[
+  {
+    "name": "example",
+    "url": "https://example.com",
+    "waitFor": "h1",
+    "fill": {}
+  }
+]

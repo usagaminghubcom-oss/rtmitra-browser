@@ -1,0 +1,42 @@
+name: Browser worker
+
+on:
+  workflow_dispatch:
+    inputs:
+      url:
+        description: 'URL to open (optional; leave empty to run tasks.json)'
+        required: false
+        default: ''
+  schedule:
+    - cron: '0 3 * * *'
+
+jobs:
+  browse:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Check out repo
+        uses: actions/checkout@v4
+
+      - name: Set up Node 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Install packages
+        run: npm install
+
+      - name: Install Chromium
+        run: npx playwright install --with-deps chromium
+
+      - name: Run browser worker
+        env:
+          TASK_URL: ${{ github.event.inputs.url }}
+        run: node browser.js
+
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: browser-output
+          path: output/
