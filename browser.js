@@ -1,6 +1,11 @@
 // Free browser worker for GitHub Actions.
-// Reads tasks.json: a list (max 10) of { name, url, waitFor, fill }.
-// If the TASK_URL env var is set, runs only that URL as a single task.
+// Two modes:
+// 1) Queue mode (set by the schedule workflow): REQUEST_ID + REQUEST_URL +
+//    RESULT_URL. Opens the URL, saves a JPEG screenshot and posts
+//    { id, url, title, text, screenshot_b64 } back to RESULT_URL.
+// 2) Manual mode (workflow_dispatch or tasks.json): opens tasks.json entries
+//    (max 10) of { name, url, waitFor, fill } and writes output/<name>.txt and
+//    output/<name>.png as a run artifact. TASK_URL env runs just that URL.
 const fs = require('fs');
 const path = require('path');
 const { chromium } = require('playwright');
@@ -51,7 +56,45 @@ async function fillFields(page, fill) {
   }
 }
 
-(async () => {
+async function queuedMode() {
+  const id = (process.env.REQUEST_ID || '').trim();
+  const url = (process.env.REQUEST_URL || '').trim();
+  const resultUrl = (process.env.RESULT_URL || '').trim();
+  let payload = { id, url };
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+    try {
+      console.log('opening ' + url);
+      await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 45000 });
+      await page.waitForTimeout(3000);
+      const title = await page.title().catch(() => '');
+      const text = await page.evaluate(() => (document.body ? document.body.innerText : ''));
+      const shot = await page.screenshot({ type: 'jpeg', quality: 65, fullPage: false });
+      payload = {
+        id,
+        url,
+        title: String(title || '').slice(0, 300),
+        text: String(text || '').slice(0, 9000),
+        screenshot_b64: shot.toString('base64'),
+      };
+    } catch (e) {
+      payload = { id, url, error: String((e && e.message) || e).slice(0, 500) };
+    } finally {
+      await page.close().catch(() => {});
+    }
+  } finally {
+    await browser.close().catch(() => {});
+  }
+  const r = await fetch(resultUrl, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  console.log('result post: ' + r.status + ' ' + (await r.text()).slice(0, 300));
+}
+
+async function manualMode() {
   fs.mkdirSync(OUT_DIR, { recursive: true });
   const tasks = loadTasks();
   if (!tasks.length) {
@@ -98,5 +141,13 @@ async function fillFields(page, fill) {
     }
   } finally {
     await browser.close();
+  }
+}
+
+(async () => {
+  if ((process.env.REQUEST_ID || '').trim() && (process.env.REQUEST_URL || '').trim() && (process.env.RESULT_URL || '').trim()) {
+    await queuedMode();
+  } else {
+    await manualMode();
   }
 })();

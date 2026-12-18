@@ -8,32 +8,81 @@ on:
         required: false
         default: ''
   schedule:
-    - cron: '0 3 * * *'
+    - cron: '*/10 * * * *'
+
+concurrency:
+  group: browser-worker
+  cancel-in-progress: false
+
+permissions:
+  contents: read
 
 jobs:
-  browse:
+  check:
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    outputs:
+      pending: ${{ steps.q.outputs.pending }}
+      url: ${{ steps.q.outputs.url }}
+      id: ${{ steps.q.outputs.id }}
+    steps:
+      - name: Ask the bot for a queued browser request
+        id: q
+        run: |
+          BODY=$(curl -fsSL --max-time 25 "https://rtmitra-bot.vercel.app/api/queue" || true)
+          echo "queue response: $BODY"
+          if [ -z "$BODY" ]; then BODY='{"status":"empty"}'; fi
+          STATUS=$(printf '%s' "$BODY" | jq -r '.status // "empty"' 2>/dev/null || echo empty)
+          if [ "$STATUS" = "pending" ]; then
+            echo "pending=true" >> "$GITHUB_OUTPUT"
+            printf 'url=%s\n' "$(printf '%s' "$BODY" | jq -r '.url')" >> "$GITHUB_OUTPUT"
+            printf 'id=%s\n' "$(printf '%s' "$BODY" | jq -r '.id')" >> "$GITHUB_OUTPUT"
+          else
+            echo "pending=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  queued:
+    needs: check
+    if: needs.check.outputs.pending == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out repo
+        uses: actions/checkout@v4
+      - name: Set up Node 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: Install packages
+        run: npm install
+      - name: Install Chromium
+        run: npx playwright install --with-deps chromium
+      - name: Run queued browser task
+        env:
+          REQUEST_ID: ${{ needs.check.outputs.id }}
+          REQUEST_URL: ${{ needs.check.outputs.url }}
+          RESULT_URL: https://rtmitra-bot.vercel.app/api/browser-result
+        run: node browser.js
+
+  manual:
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
       - name: Check out repo
         uses: actions/checkout@v4
-
       - name: Set up Node 20
         uses: actions/setup-node@v4
         with:
           node-version: '20'
-
       - name: Install packages
         run: npm install
-
       - name: Install Chromium
         run: npx playwright install --with-deps chromium
-
       - name: Run browser worker
         env:
           TASK_URL: ${{ github.event.inputs.url }}
         run: node browser.js
-
       - name: Upload results
         if: always()
         uses: actions/upload-artifact@v4
